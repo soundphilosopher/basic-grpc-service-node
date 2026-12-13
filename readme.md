@@ -30,56 +30,75 @@ Welcome to the most entertaining basic gRPC service you'll ever encounter! This 
 
 ## 🛠️ Prerequisites
 
-Before we dive into this TypeScript wonderland, make sure you have:
-
-- **Node.js** (because obviously)
-- **npm** (comes free with Node.js, like ketchup with fries)
-- **[Buf CLI](https://buf.build)** (the protobuf Swiss Army knife)
-- **mkcert** (for those sweet, sweet local certificates)
-- **grpcurl** *(optional, but highly recommended for showing off)*
-
-### Quick Setup for the Impatient
+All you really need is **[mise](https://mise.jdx.dev)** – the polyglot tool manager that installs everything else for you (like a butler, but for binaries):
 
 ```bash
-# Install buf (if you haven't already)
-npm install -g @bufbuild/buf
+# macOS / Linux (Homebrew)
+brew install mise
 
-# Install mkcert (macOS)
-brew install mkcert
-
-# Install mkcert (Linux)
-curl -JLO "https://dl.filippo.io/mkcert/latest?for=linux/amd64"
-chmod +x mkcert-v*-linux-amd64
-sudo mv mkcert-v*-linux-amd64 /usr/local/bin/mkcert
+# or the official installer
+curl https://mise.run | sh
 ```
+
+mise reads [`mise.toml`](./mise.toml) and takes care of:
+
+- **Node.js** (LTS, because obviously)
+- **yarn** (classic v1, matching `yarn.lock`)
+- **[Buf CLI](https://buf.build)** (the protobuf Swiss Army knife)
+- **mkcert** (for those sweet, sweet local certificates)
+- **grpcurl** (for showing off)
 
 ## 🚀 Getting Started
 
-### 1. Clone & Install
+### 1. Clone & Install the Tools
 ```bash
 git clone <your-repo>
 cd basic-grpc-service-node
-yarn install
+mise trust      # allow mise to use this project's mise.toml
+mise install    # install node, yarn, buf, mkcert & grpcurl
 ```
 
-### 2. Generate Your Certificates (Trust Issues Much?)
+### 2. Set Everything Up
 ```bash
-yarn run cert:generate
+mise run setup
 ```
-*This creates local certificates that your browser will actually trust. Magic!*
+*Installs dependencies, creates local TLS certificates that your machine actually trusts, and lets Buf transform your `.proto` files into beautiful TypeScript. It's like a protobuf makeover show!*
 
-### 3. Generate Proto Code (Optional, but Fun)
+### 3. Start the Show
 ```bash
-yarn run buf:generate
-```
-*Watch as Buf transforms your `.proto` files into beautiful TypeScript. It's like a protobuf makeover show!*
-
-### 4. Start the Show
-```bash
-yarn start
+mise run start   # run with tsx
+mise run dev     # ...or restart automatically on file changes
+mise run serve   # ...or compile to ./dist and run the JavaScript
 ```
 
 🎉 **Boom!** Your gRPC service is now running on `https://127.0.0.1:8443` with all the bells, whistles, and TLS goodness.
+
+### 4. Prove It Works
+```bash
+mise run test
+```
+*Starts the server, waits for the health check, fires every method at it with grpcurl and shuts it down again. Trust, but verify.*
+
+## 🧰 mise Tasks
+
+Run `mise tasks` for the full list. The highlights:
+
+| Task | What it does |
+|------|--------------|
+| `mise run setup` | `install` + `certs` + `generate` in one go |
+| `mise run install` | Install node dependencies with yarn |
+| `mise run certs` | Install the mkcert CA and create `certs/local.{crt,key}` |
+| `mise run generate` | Regenerate the SDK in `./sdk` with Buf (alias: `gen`) |
+| `mise run proto:lint` | Lint the project's own protos |
+| `mise run proto:format` | Format protos in place |
+| `mise run proto:breaking` | Check for breaking changes against `main` |
+| `mise run typecheck` | Type-check without emitting files |
+| `mise run build` | Compile TypeScript to `./dist` |
+| `mise run start` / `dev` / `serve` | Run the server (tsx / watch mode / compiled) |
+| `mise run test` | End-to-end check: start server, run all grpcurl calls, stop server |
+| `mise run grpc:<method>` | Call a single method against a running server (see below) |
+
+Tasks that produce files (`install`, `certs`, `generate`, `build`) skip themselves when their outputs are already up to date.
 
 ## 🎪 Meet Your Service Methods
 
@@ -87,6 +106,11 @@ yarn start
 **What it does:** Takes your message and wraps it in a CloudEvent like a present
 
 ```bash
+# The mise way
+mise run grpc:hello            # says hello to the "Universe"
+mise run grpc:hello "mise"     # ...or to whoever you like
+mise run buf:hello             # same call via buf curl
+
 # Using buf curl (the modern way)
 buf curl --schema ./proto -d '{"message": "Universe"}' \
   https://127.0.0.1:8443/basic.v1.BasicService/Hello
@@ -101,7 +125,10 @@ grpcurl 127.0.0.1:8443 basic.v1.BasicService/Hello -d '{"message": "Universe"}'
 **What it does:** Engages you in meaningful conversation using ELIZA-style responses. It's like having a therapist, but one that runs on your localhost.
 
 ```bash
-# Stream some deep thoughts
+# The mise way
+mise run grpc:talk
+
+# Stream some deep thoughts by hand
 cat <<EOM | grpcurl 127.0.0.1:8443 basic.v1.BasicService/Talk
 {"message": "Hello doctor"}
 {"message": "I feel anxious about my code"}
@@ -116,6 +143,9 @@ EOM
 **What it does:** Simulates spinning up multiple background services across different protocols (REST, gRPC, GraphQL, WebSockets, you name it). Streams progress updates every 2 seconds.
 
 ```bash
+# The mise way (defaults to 3 processes)
+mise run grpc:background 5
+
 # Start 5 imaginary services
 buf curl --schema ./proto -d '{"processes": 5}' \
   https://127.0.0.1:8443/basic.v1.BasicService/Background
@@ -127,6 +157,9 @@ buf curl --schema ./proto -d '{"processes": 5}' \
 
 ### List All Services
 ```bash
+# mise way
+mise run grpc:list
+
 # Modern way
 buf curl --schema ./proto https://127.0.0.1:8443 --list-services
 
@@ -134,8 +167,16 @@ buf curl --schema ./proto https://127.0.0.1:8443 --list-services
 grpcurl 127.0.0.1:8443 list
 ```
 
+### Check Health
+```bash
+mise run grpc:health
+```
+
 ### Explore Methods
 ```bash
+# mise way
+mise run grpc:describe
+
 # See what BasicService can do
 buf curl --schema ./proto https://127.0.0.1:8443/basic.v1.BasicService --list-methods
 
@@ -150,6 +191,7 @@ grpcurl 127.0.0.1:8443 list basic.v1.BasicService
 - **ConnectRPC**: gRPC for the web-first world
 - **TypeScript**: Because `any` is not a type (fight me)
 - **Buf**: Protobuf management that doesn't make you cry
+- **mise**: One file to install the tools and run the tasks
 - **HTTP/2 + TLS**: Because we're not animals
 
 ### The Magic Sauce
@@ -162,7 +204,7 @@ grpcurl 127.0.0.1:8443 list basic.v1.BasicService
 ## 🎯 What's Next?
 
 - [ ] **Unit Tests** (because future you will thank present you)
-- [ ] **Integration Tests** (trust, but verify)
+- [x] **Integration Tests** (trust, but verify – `mise run test`)
 - [ ] **Docker Support** (containerize all the things!)
 - [ ] **Kubernetes Manifests** (because why not?)
 - [ ] **More Streaming Methods** (the streams must flow)
