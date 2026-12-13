@@ -1,0 +1,188 @@
+# mise configuration for basic-grpc-service-node
+#
+#   mise install          # install all tools listed below
+#   mise run setup        # install deps, create TLS certs, generate SDK
+#   mise run dev          # run the server (tsx, auto-restart on change)
+#   mise run test         # start server, run all grpcurl checks, stop server
+#   mise tasks            # list every task
+
+[tools]
+node = "lts"
+yarn = "1"          # yarn.lock is a classic v1 lockfile
+buf = "latest"
+grpcurl = "latest"
+mkcert = "latest"
+
+[env]
+GRPC_HOST = "127.0.0.1"
+GRPC_PORT = "8443"
+GRPC_ADDR = "{{env.GRPC_HOST}}:{{env.GRPC_PORT}}"
+_.path = ["{{config_root}}/node_modules/.bin"]
+
+# ---------------------------------------------------------------------------
+# Setup
+# ---------------------------------------------------------------------------
+
+[tasks.setup]
+description = "Full first-time setup: dependencies, TLS certs and generated SDK"
+depends = ["install", "certs", "generate"]
+
+[tasks.install]
+description = "Install node dependencies with yarn"
+run = "yarn install --frozen-lockfile"
+sources = ["package.json", "yarn.lock"]
+outputs = ["node_modules/.yarn-integrity"]
+
+[tasks.certs]
+description = "Install mkcert CA and create local TLS certificates in ./certs"
+run = [
+  "mkdir -p certs",
+  "mkcert -install",
+  "mkcert -cert-file certs/local.crt -key-file certs/local.key localhost 127.0.0.1 0.0.0.0 ::1",
+]
+outputs = ["certs/local.crt", "certs/local.key"]
+
+[tasks."certs:clean"]
+description = "Remove the generated local TLS certificates"
+run = "rm -f certs/local.crt certs/local.key"
+
+# ---------------------------------------------------------------------------
+# Protobuf / Buf
+# ---------------------------------------------------------------------------
+
+[tasks.generate]
+description = "Generate TypeScript SDK and descriptor set from ./proto via buf"
+alias = "gen"
+run = [
+  "buf generate --clean",
+  "buf build --as-file-descriptor-set -o sdk/descriptor.bin",
+]
+sources = ["proto/**/*.proto", "buf.yaml", "buf.gen.yaml"]
+outputs = ["sdk/descriptor.bin"]
+
+[tasks."proto:lint"]
+description = "Lint own proto files with buf (vendored grpc/* protos excluded)"
+run = "buf lint --path proto/basic --path proto/io"
+
+[tasks."proto:format"]
+description = "Format proto files in place with buf"
+run = "buf format -w"
+
+[tasks."proto:breaking"]
+description = "Check proto files for breaking changes against main"
+run = "buf breaking --against '.git#branch=main'"
+
+# ---------------------------------------------------------------------------
+# Build & Run
+# ---------------------------------------------------------------------------
+
+[tasks.typecheck]
+description = "Type-check the project without emitting files"
+run = "tsc --noEmit"
+
+[tasks.build]
+description = "Compile TypeScript to ./dist"
+depends = ["install"]
+run = "tsc"
+sources = ["**/*.ts", "tsconfig.json", "!node_modules/**", "!dist/**"]
+outputs = ["dist/server.js"]
+
+[tasks.start]
+description = "Run the server with tsx"
+depends = ["install", "certs"]
+run = "node --import tsx server.ts"
+
+[tasks.dev]
+description = "Run the server with tsx and restart on file changes"
+depends = ["install", "certs"]
+run = "node --import tsx --watch server.ts"
+
+[tasks.serve]
+description = "Build and run the compiled server from ./dist"
+depends = ["build", "certs"]
+run = "node dist/server.js"
+
+[tasks.clean]
+description = "Remove build output"
+run = "rm -rf dist"
+
+# ---------------------------------------------------------------------------
+# Test with grpcurl (server must be running, or use `mise run test`)
+# ---------------------------------------------------------------------------
+
+[tasks."grpc:list"]
+description = "List services via server reflection"
+run = 'grpcurl -cacert "$(mkcert -CAROOT)/rootCA.pem" $GRPC_ADDR list'
+
+[tasks."grpc:describe"]
+description = "Describe basic.v1.BasicService via server reflection"
+run = 'grpcurl -cacert "$(mkcert -CAROOT)/rootCA.pem" $GRPC_ADDR describe basic.v1.BasicService'
+
+[tasks."grpc:health"]
+description = "Call grpc.health.v1.Health/Check"
+run = 'grpcurl -cacert "$(mkcert -CAROOT)/rootCA.pem" $GRPC_ADDR grpc.health.v1.Health/Check'
+
+[tasks."grpc:hello"]
+description = "Call BasicService/Hello (unary, CloudEvent response)"
+usage = 'arg "[message]" default="Universe" help="Message to send"'
+run = '''
+grpcurl -cacert "$(mkcert -CAROOT)/rootCA.pem" \
+  -d "{\"message\": \"${usage_message}\"}" \
+  $GRPC_ADDR basic.v1.BasicService/Hello
+'''
+
+[tasks."grpc:talk"]
+description = "Call BasicService/Talk (bidi stream, ELIZA)"
+run = '''
+cat <<EOM | grpcurl -cacert "$(mkcert -CAROOT)/rootCA.pem" -d @ $GRPC_ADDR basic.v1.BasicService/Talk
+{"message": "Hello doctor"}
+{"message": "I feel anxious about my code"}
+{"message": "Why do my tests always fail?"}
+{"message": "goodbye"}
+EOM
+'''
+
+[tasks."grpc:background"]
+description = "Call BasicService/Background (server stream, CloudEvents)"
+usage = 'arg "[processes]" default="3" help="Number of simulated processes"'
+run = '''
+grpcurl -cacert "$(mkcert -CAROOT)/rootCA.pem" \
+  -d "{\"processes\": ${usage_processes}}" \
+  $GRPC_ADDR basic.v1.BasicService/Background
+'''
+
+[tasks."grpc:all"]
+description = "Run all grpcurl checks against a running server"
+run = [
+  { task = "grpc:list" },
+  { task = "grpc:health" },
+  { task = "grpc:hello" },
+  { task = "grpc:talk" },
+  { task = "grpc:background" },
+]
+
+[tasks."buf:hello"]
+description = "Call BasicService/Hello with buf curl (uses local schema)"
+run = 'buf curl --schema ./proto -d "{\"message\": \"Universe\"}" https://$GRPC_ADDR/basic.v1.BasicService/Hello'
+
+[tasks.test]
+description = "Start the server, run all grpcurl checks, then stop the server"
+depends = ["install", "certs"]
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+log="$(mktemp)"
+node --import tsx server.ts >"$log" 2>&1 &
+pid=$!
+trap 'kill $pid 2>/dev/null || true; wait $pid 2>/dev/null || true; rm -f "$log"' EXIT
+
+ca="$(mkcert -CAROOT)/rootCA.pem"
+for _ in $(seq 1 30); do
+  if grpcurl -cacert "$ca" "$GRPC_ADDR" grpc.health.v1.Health/Check >/dev/null 2>&1; then break; fi
+  if ! kill -0 $pid 2>/dev/null; then echo "server exited early:"; cat "$log"; exit 1; fi
+  sleep 0.5
+done
+
+mise run grpc:all
+echo "✅ all gRPC checks passed"
+'''
